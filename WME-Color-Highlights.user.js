@@ -9,248 +9,113 @@
 // @grant               none
 // @downloadURL         https://update.greasyfork.org/scripts/3206/WME%20Color%20Highlights.user.js
 // @updateURL           https://update.greasyfork.org/scripts/3206/WME%20Color%20Highlights.meta.js
-// @version             3.10
+// @version             3.20
 // ==/UserScript==
 
-const wmech_version = "3.10";
+const wmech_version = "3.20";
 
 let wmeSDK;
+const SEGMENTS_HIGHLIGHTING_LAYER = 'color_highlights_segments';
+const PLACES_HIGHLIGHTING_LAYER = 'color_highlights_places';
 const PERMANENT_HAZARDS_HIGHLIGHTING_LAYER = 'color_highlights_permanent_hazards';
 window.SDK_INITIALIZED.then(() => {
     wmeSDK = getWmeSdk({scriptId: "wme-color-highlights", scriptName: "WME Color Highlights"});
     wmeSDK.Events.once({eventName: "wme-ready"}).then(initialiseHighlights);
 });
 
-function catchError(fn, errorsToCatch = []) {
-    try {
-        return [null, fn()];
-    } catch (e) {
-        if (!errorsToCatch || errorsToCatch.length === 0 || errorsToCatch.some(error => e instanceof error)) {
-            return [e, null];
-        }
-        throw e;
+const renderedHighlights = new Map();
+
+function addHighlightLayer(layerName, style, dynamicProperties = [], additionalRules = []) {
+    const styleContext = {};
+    for (const property of dynamicProperties) {
+        styleContext[property] = ({ feature }) => feature?.properties?.[property];
+        style[property] = '${' + property + '}';
     }
-}
-
-function trackDataModelEvents(dataModelName, featureMapper, {
-    added,
-    changed,
-    deleted,
-    removed,
-    saved,
-}) {
-    const createHandler = (handler) => {
-        return ({ dataModelName: eventDataModelName, ...args }) => {
-            if (dataModelName !== eventDataModelName) return;
-            handler(args);
-        }
-    };
-
-    let hasSubscribedEvents = false;
-    if (added || removed) {
-        hasSubscribedEvents = true;
-        wmeSDK.Events.on({
-            eventName: 'wme-data-model-object-changed-id',
-            eventHandler: createHandler(({ objectIds }) => {
-                if (removed) removed(objectIds.oldID);
-                if (added) added(featureMapper(objectIds.newID));
-            }),
-        });
-    }
-    if (added) {
-        hasSubscribedEvents = true;
-        wmeSDK.Events.on({
-            eventName: 'wme-data-model-objects-added',
-            eventHandler: createHandler(({ objectIds }) => {
-                objectIds.forEach((id) => added(featureMapper(id)));
-            }),
-        });
-    }
-    if (changed) {
-        hasSubscribedEvents = true;
-        wmeSDK.Events.on({
-            eventName: 'wme-data-model-objects-changed',
-            eventHandler: createHandler(({ objectIds }) => {
-                objectIds.forEach((id) => changed(featureMapper(id)));
-            }),
-        });
-    }
-    if (deleted) {
-        hasSubscribedEvents = true;
-        wmeSDK.Events.on({
-            eventName: 'wme-data-model-object-state-deleted',
-            eventHandler: createHandler(({ objectIds }) => {
-                objectIds.forEach((id) => deleted(featureMapper(id)));
-            }),
-        });
-    }
-    if (saved) {
-        hasSubscribedEvents = true;
-        wmeSDK.Events.on({
-            eventName: 'wme-data-model-objects-saved',
-            eventHandler: createHandler(({ objectIds }) => {
-                objectIds.forEach((id) => saved(featureMapper(id)));
-            }),
-        });
-    }
-    if (removed) {
-        hasSubscribedEvents = true;
-        wmeSDK.Events.on({
-            eventName: 'wme-data-model-objects-removed',
-            eventHandler: createHandler(({ objectIds }) => {
-                objectIds.forEach((id) => removed(id));
-            }),
-        });
-    }
-
-    if (hasSubscribedEvents) {
-        const [validationError] = catchError(() => wmeSDK.Events.trackDataModelEvents({ dataModelName }), [wmeSDK.Errors.ValidationError]);
-        if (validationError) {
-            // ideally, the WME SDK should not throw ValidationError here, but if it does,
-            // then we're dealing with a data model that does not support native event tracking through the SDK
-            // which is a shame, due to how generic the data model event tracking mechanism is
-            // so we'll have to resort to manually hooking the underlying WME events and match the SDK safety guards
-
-            if (wmeSDK.Events.trackedDataModels.has(dataModelName)) return;
-
-            const repo = W.model.getRepositoryByName(dataModelName);
-            if (!repo)
-                throw new Error(`Data model repository not found: ${dataModelName}`);
-            
-            const eventsToSubscribe = {
-                objectsadded: (features) => {
-                    wmeSDK.Events.eventBus.trigger('wme-data-model-objects-added', {
-                        dataModelName,
-                        objectIds: features.map((f) => f.getID()).filter((id) => id != null),
-                    });
-                },
-                objectschanged: (features) => {
-                    wmeSDK.Events.eventBus.trigger('wme-data-model-objects-changed', {
-                        dataModelName,
-                        objectIds: features.map((f) => f.getID()).filter((id) => id != null),
-                    });
-                },
-                'objectschanged-id': (objectIds) => {
-                    wmeSDK.Events.eventBus.trigger('wme-data-model-object-changed-id', {
-                        dataModelName,
-                        objectIds,
-                    });
-                },
-                objectsremoved: (features) => {
-                    wmeSDK.Events.eventBus.trigger('wme-data-model-objects-removed', {
-                        dataModelName,
-                        objectIds: features.map((f) => f.getID()).filter((id) => id != null),
-                    });
-                },
-                'objects-state-deleted': (features) => {
-                    wmeSDK.Events.eventBus.trigger('wme-data-model-object-state-deleted', {
-                        dataModelName,
-                        objectIds: features.map((f) => f.getID()).filter((id) => id != null),
-                    });
-                },
-                'objectssynced': (features) => {
-                    wmeSDK.Events.eventBus.trigger('wme-data-model-objects-saved', {
-                        dataModelName,
-                        objectIds: features.map((f) => f.getID()).filter((id) => id != null),
-                    });
-                },
-            };
-            Object.entries(eventsToSubscribe).forEach(([eventName, handler]) => {
-                repo.on(eventName, handler);
-            });
-            wmeSDK.Events.trackedDataModels.set(dataModelName, { events: eventsToSubscribe });
-        }
-    }
-}
-
-/**
- * Get the display geometry for a feature by searching through the provided layers.
- * Can be used to get the geometry as rendered on the map, which may differ from the data model geometry.
- * @param {number|string} objectId The object ID of the feature
- * @param {OpenLayers.Layer[]} sourceLayers The layers to search through
- * @returns {object} The GeoJSON geometry of the feature as it is rendered on the map (not necessarily the same as the data model geometry)
- * @throws {Error} If the feature is not found in any of the provided layers
- */
-function getFeatureDisplayGeometry(objectId, sourceLayers = W.map.layers) {
-    for (const layer of sourceLayers) {
-        if (!layer.featureMap) continue;
-        if (!layer.featureMap.has(objectId)) continue;
-        const feature = layer.featureMap.get(objectId);
-        const openLayersGeometry = feature.geometry;
-        return W.userscripts.toGeoJSONGeometry(openLayersGeometry);
-    }
-
-    throw new Error(`Feature geometry not found: ${objectId}`);
-}
-
-function getAllPermanentHazardLayers() {
-    return W.map.getLayers().filter(
-        (layer) => layer.name.includes('permanent_hazard') &&
-                    !layer.name.includes('markers')
-    );
-}
-
-function initPermanentHazardsLayer() {
-    const permanentHazardLayers = getAllPermanentHazardLayers();
-
-    const [addLayerFailed] = catchError(() => {
-        wmeSDK.Map.addLayer({
-            layerName: PERMANENT_HAZARDS_HIGHLIGHTING_LAYER,
-            styleRules: [
-                {
-                    style: {
-                        pointRadius: 20,
-                        fillColor: 'transparent',
-                        fillOpacity: 0.4,
-                        stroke: false,
-                    },
-                },
-            ],
-        });
-    }, [wmeSDK.Errors.InvalidStateError]);
-    if (addLayerFailed) return;
-
-    const addPermanentHazard = (hazard) => {
-        if (!hazard) throw new Error('Permanent hazard is undefined');
-
-        wmeSDK.Map.addFeatureToLayer({
-            layerName: PERMANENT_HAZARDS_HIGHLIGHTING_LAYER,
-            feature: {
-                type: 'Feature',
-                id: hazard.getID(),
-                geometry: getFeatureDisplayGeometry(hazard.getID(), permanentHazardLayers),
-                properties: {
-                    wazeFeature: hazard,
-                },
-            }
-        });
-    };
-    const removePermanentHazard = (hazardId) => {
-        wmeSDK.Map.removeFeatureFromLayer({
-            layerName: PERMANENT_HAZARDS_HIGHLIGHTING_LAYER,
-            featureId: hazardId,
-        });
-    };
-
-    trackDataModelEvents('permanentHazards', (id) => W.model.permanentHazards.objects[id], {
-        added: (hazard) => addPermanentHazard(hazard),
-        removed: (hazardId) => removePermanentHazard(hazardId),
-        deleted: (hazard) => removePermanentHazard(hazard.getID()),
-        changed: (hazard) => {
-            removePermanentHazard(hazard.getID());
-            addPermanentHazard(hazard);
-        },
+    wmeSDK.Map.addLayer({
+        layerName,
+        styleContext,
+        styleRules: [{ style: { pointerEvents: 'none', ...style } }, ...additionalRules],
     });
+}
+
+function initHighlightLayers() {
+    addHighlightLayer(SEGMENTS_HIGHLIGHTING_LAYER, { fill: false, strokeLinecap: 'butt' }, [
+        'strokeColor', 'strokeOpacity', 'strokeWidth', 'strokeDashstyle',
+    ]);
+    addHighlightLayer(PLACES_HIGHLIGHTING_LAYER, {
+        pointRadius: 6,
+        fillOpacity: 0.4,
+        strokeLinecap: 'butt',
+        strokeOpacity: 1,
+    }, ['fillColor', 'strokeColor', 'strokeWidth', 'strokeDashstyle'], [{
+        predicate: ({ geometryType }) => geometryType === 'Point',
+        style: { fillOpacity: 1 },
+    }]);
+    addHighlightLayer(PERMANENT_HAZARDS_HIGHLIGHTING_LAYER, {
+        pointRadius: 20,
+        fillColor: '#0f0',
+        fillOpacity: 0.4,
+        stroke: false,
+    });
+}
+
+function makeHighlightFeature({ id, geometry }, properties = {}) {
+    return { type: 'Feature', id, geometry, properties };
+}
+
+function updateHighlightLayer(layerName, features) {
+    // Keep unchanged features on the layer between refreshes.
+    const previous = renderedHighlights.get(layerName) ?? new Map();
+    renderedHighlights.set(layerName, previous);
+    const next = new Map();
+    const additions = [];
+    for (const feature of features) {
+        const signature = JSON.stringify(feature);
+        next.set(feature.id, signature);
+        if (previous.get(feature.id) !== signature) {
+            additions.push(feature);
+        }
+    }
+    const removals = [...previous.keys()].filter(id => previous.get(id) !== next.get(id));
+    if (removals.length) {
+        wmeSDK.Map.removeFeaturesFromLayer({ layerName, featureIds: removals });
+        removals.forEach(id => previous.delete(id));
+    }
+    if (additions.length) {
+        wmeSDK.Map.addFeaturesToLayer({ layerName, features: additions });
+        additions.forEach(({ id }) => previous.set(id, next.get(id)));
+    }
+}
+
+function getSelectedIds(objectType) {
+    const selection = wmeSDK.Editing.getSelection();
+    return new Set(selection?.objectType === objectType ? selection.ids.map(String) : []);
+}
+
+function segmentIntersectsExtent(coordinates, [west, south, east, north]) {
+    let minLon = Infinity;
+    let maxLon = -Infinity;
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    for (const [lon, lat] of coordinates) {
+        minLon = Math.min(minLon, lon);
+        maxLon = Math.max(maxLon, lon);
+        minLat = Math.min(minLat, lat);
+        maxLat = Math.max(maxLat, lat);
+    }
+    if (minLat > north || maxLat < south) return false;
+
+    const right = east < west ? east + 360 : east;
+    return [-360, 0, 360].some(offset => minLon + offset <= right && maxLon + offset >= west);
 }
 
 // global variables
 
 const advancedMode = false;
 const lastModified = false;
-const selectedLines = [];
 let venueMainCategories = [];
 
-function highlightSegments(event) {
+function highlightSegments() {
 
     const showLocked = getId('_cbHighlightLocked').checked;
     const showToll = getId('_cbHighlightToll').checked;
@@ -278,23 +143,9 @@ function highlightSegments(event) {
     if (!(showLocked || showToll || showNoCity || showNoName || showAltName || showOneWay || showRestrictions
           || specificCity || specificEditor || specificRoadType || showRecent || showSpeedLimits || showAvgSpeedCams
           || showLanes || showNoHNs || showRoutingPref)) {
-        if (event?.type == 'click') {
-            for (var segment of wmeSDK.DataModel.Segments.getAll()) {
-                var line = wmeSDK.Map.getFeatureDomElement({featureId: segment.id, layerName: "segments"});
-
-                if (line === null) {
-                    continue;
-                }
-
-                // turn off all highlights
-                var opacity = line.getAttribute("stroke-opacity");
-                if (opacity > 0.1 && opacity < 1) {
-                    line.setAttribute("stroke", "#dd7700");
-                    line.setAttribute("stroke-opacity", 0.001);
-                    line.setAttribute("stroke-dasharray", "none");
-                }
-            }
-        }
+        updateHighlightLayer(SEGMENTS_HIGHLIGHTING_LAYER, []);
+        getId('_numUserHighlighted').textContent = '';
+        getId('_numCityHighlighted').textContent = '';
         return;
     }
 
@@ -326,47 +177,39 @@ function highlightSegments(event) {
     }
 
     if (showRecent) {
-        recentDays = getId('_numRecentDays').value;
-        if (recentDays === undefined) recentDays = 0;
+        recentDays = Number(getId('_numRecentDays').value) || 0;
     }
 
     // counters
     let numUserHighlighted = 0;
     let numCityHighlighted = 0;
-    let streetData = wmeSDK.DataModel.Streets.getAll();
-    let cityData = wmeSDK.DataModel.Cities.getAll();
+    const streetData = new Map(wmeSDK.DataModel.Streets.getAll().map(street => [street.id, street]));
+    const cityData = new Map(wmeSDK.DataModel.Cities.getAll().map(city => [city.id, city]));
+    const selectedIds = getSelectedIds('segment');
+    const zoomLevel = wmeSDK.Map.getZoomLevel();
+    const extent = wmeSDK.Map.getMapExtent();
+    const roadsVisible = wmeSDK.LayerSwitcher.getWMELayerVisibility({ layerName: 'roads' });
+    const pathsVisible = wmeSDK.LayerSwitcher.getWMELayerVisibility({ layerName: 'paths' });
+    const features = [];
+    const pathRoadTypes = [5, 10, 16];
 
-    for (segment of wmeSDK.DataModel.Segments.getAll()) {
-        line = wmeSDK.Map.getFeatureDomElement({featureId: segment.id, layerName: "segments"});
-
-        if (line === null) {
-            continue;
-        }
-
-        // check that WME hasn't highlighted this segment
-        opacity = line.getAttribute("stroke-opacity");
-        const lineWidth = line.getAttribute("stroke-width");
-        if (opacity == 1 || lineWidth == 9)
-            continue;
-
-        // turn off highlights when roads are no longer visible
+    for (const segment of wmeSDK.DataModel.Segments.getAll()) {
         const roadType = segment.roadType;
-        if (wmeSDK.Map.getZoomLevel() <= 3 && (roadType < 2 || roadType > 7)) {
-            if (opacity > 0.1) {
-                line.setAttribute("stroke", "#dd7700");
-                line.setAttribute("stroke-opacity", 0.001);
-                line.setAttribute("stroke-dasharray", "none");
-            }
+        const isPath = pathRoadTypes.includes(roadType);
+        if (!segment.geometry || selectedIds.has(String(segment.id)) ||
+            (isPath ? !pathsVisible : !roadsVisible) ||
+            (zoomLevel <= 3 && (roadType < 2 || roadType > 7)) ||
+            !segmentIntersectsExtent(segment.geometry.coordinates, extent)) {
             continue;
         }
 
-        const sid = segment.primaryStreetId;
-        // highlight all newly paved roads (or roads without any nodes)
-        if (sid === null || (segment.toNodeId === null && segment.fromNodeId === null && roadType < 9)) {
-            if (opacity < 0.1 && showNoName) {
-                line.setAttribute("stroke", "#f00");
-                line.setAttribute("stroke-opacity", 0.75);
-                line.setAttribute("stroke-width", 10);
+        // Newly paved roads and roads without nodes.
+        if (segment.primaryStreetId === null ||
+            (segment.toNodeId === null && segment.fromNodeId === null && roadType < 9)) {
+            if (showNoName) {
+                features.push(makeHighlightFeature(segment, {
+                    strokeColor: '#f00', strokeOpacity: 0.75, strokeWidth: 10, strokeDashstyle: 'solid',
+                }));
             }
             continue;
         }
@@ -374,10 +217,10 @@ function highlightSegments(event) {
         // get attributes for this segment
         const locked = segment.lockRank > 0;
 
-        const street = streetData.find(({ id }) => id === segment.primaryStreetId);
+        const street = streetData.get(segment.primaryStreetId);
         const noName = street?.isEmpty;
-        const cityID = street.cityId;
-        const city = cityData.find(({ id }) => id === cityID);
+        const cityID = street?.cityId;
+        const city = cityData.get(cityID);
         const noCity = !!city?.isEmpty;
 
         const oneWay = !segment.isTwoWay;
@@ -386,13 +229,10 @@ function highlightSegments(event) {
         const isRoundabout = !!segment.junctionId;
         const hasHouseNumbers = segment.hasHouseNumbers;
 
-        // get current state of the line
-        const lineColor = line.getAttribute("stroke");
-
         // default colours
         let newColor = "#dd7700";
-        let newOpacity = 0.001;
-        let newDashes = "none";
+        let newOpacity = 0;
+        let newDashes = "solid";
         let newWidth = 6;
 
         // Recent Edits within X days, with decaying green opacity
@@ -405,7 +245,7 @@ function highlightSegments(event) {
                 if ((updatedBy == selectedUserId) || (!specificEditor)) {
                     //var heatScale = 0.75 / recentDays;
                     //newColor = "#0f0";
-                    const shade = Math.floor(editDays * 128 / recentDays);
+                    const shade = Math.floor(editDays * 128 / (recentDays || 1));
                     newColor = "rgb(" + (0) + ", " + (255 - shade) + ", " + (0) + ")";
                     newOpacity = 0.5;
                     //newOpacity = Math.min(0.999999, 1 - (editDays * heatScale));
@@ -417,7 +257,7 @@ function highlightSegments(event) {
         else if (showToll && isTollSegment(segment.id)) {
             newColor = "#00f";
             newOpacity = 0.5;
-            newDashes = "10 10";
+            newDashes = "dash";
         }
 
         // No Edit = Black
@@ -436,7 +276,7 @@ function highlightSegments(event) {
 
         else if (hasRestrictions && showRestrictions) {
             newColor = "#909";
-            newDashes = "10 10";
+            newDashes = "dash";
             newOpacity = 0.5;
         }
 
@@ -445,7 +285,7 @@ function highlightSegments(event) {
             newColor = "#9C0";
             newOpacity = 0.75;
             if (noName) {
-                newDashes = "10 10";
+                newDashes = "dash";
             }
         }
 
@@ -474,7 +314,7 @@ function highlightSegments(event) {
             newColor = "#088";
             newOpacity = 0.8;
             newWidth = 4;
-            newDashes = "2 8";
+            newDashes = "dot";
         }
 
         // Unnamed (No Name) = Orange
@@ -537,11 +377,11 @@ function highlightSegments(event) {
                         break;
                     case -7:
                         newColor = "darkblue";
-                        newDashes = "6 10";
+                        newDashes = "dash";
                         break;
                     case -8:
                         newColor = "black";
-                        newDashes = "6 10";
+                        newDashes = "dash";
                 }
             }
             // - unpaved
@@ -615,7 +455,7 @@ function highlightSegments(event) {
         else if (!hasHouseNumbers && showNoHNs && segment.junctionId == null && segment.roadType < 8 && (segment.roadType < 3 || segment.roadType > 5)) {
             newColor = "#800000";
             newOpacity = 0.5;
-            newDashes = "10 10";
+            newDashes = "dash";
         }
 
         // highlight segments by selected user, unless already highlighted
@@ -632,8 +472,8 @@ function highlightSegments(event) {
             }
             else if (!editorMatch) {
                 newColor = "#dd7700";
-                newOpacity = 0.001;
-                newDashes = "none";
+                newOpacity = 0;
+                newDashes = "solid";
             }
         }
 
@@ -647,7 +487,7 @@ function highlightSegments(event) {
             if (!specificCityMatch) {
                 // look for matching city in alternate streets
                 for (let streetId of segment.alternateStreetIds) {
-                    const currentStreet = streetData.find(({ id }) => id === streetId);
+                    const currentStreet = streetData.get(streetId);
                     if (currentStreet == null)
                         continue;
                     let cityMatch = (currentStreet.cityId == selectedCityId);
@@ -663,36 +503,33 @@ function highlightSegments(event) {
             if (specificCityMatch && (newColor == "#dd7700" || newColor == "#888")) {
                 newColor = "#ed28ea";
                 newOpacity = 0.5;
-                newDashes = "none";
+                newDashes = "solid";
                 numCityHighlighted++;
             }
             else if (altCityMatch && (newColor == "#dd7700" || newColor == "#888")) {
                 newColor = "#ed28eb";
                 newOpacity = 0.5;
-                newDashes = "10 10";
+                newDashes = "dash";
                 newWidth = 6;
                 numCityHighlighted++;
             }
             else if (!specificCityMatch && !altCityMatch && !noCity) {
                 newColor = "#dd7700";
-                newOpacity = 0.001;
-                newDashes = "none";
+                newOpacity = 0;
+                newDashes = "solid";
             }
         }
 
-        // if colour has changed, update the line attributes
-        if (lineColor != newColor) {
-            line.setAttribute("stroke", newColor);
-            line.setAttribute("stroke-opacity", newOpacity);
-            line.setAttribute("stroke-dasharray", newDashes);
-            if (newColor != "#dd7700") { //default
-                line.setAttribute("stroke-width", newWidth);
-            }
-            else {
-                line.setAttribute("stroke-width", 6);
-            }
+        if (newOpacity > 0) {
+            features.push(makeHighlightFeature(segment, {
+                strokeColor: newColor,
+                strokeOpacity: newOpacity,
+                strokeDashstyle: newDashes,
+                strokeWidth: newWidth,
+            }));
         }
-    } // end of loop
+    }
+    updateHighlightLayer(SEGMENTS_HIGHLIGHTING_LAYER, features);
 
     const numUserHighlightedText = getId('_numUserHighlighted');
     if (specificEditor)
@@ -715,45 +552,14 @@ function canEdit(segmentId) {
     return wmeSDK.DataModel.Segments.hasPermissions({segmentId: segmentId});
 }
 
-function highlightPlaces(event) {
-    const venues = wmeSDK.DataModel.Venues.getAll();
-    if (venues.isEmpty) {
+function highlightPlaces() {
+    const showPlaces = getId('_cbHighlightPlaces').checked;
+    getId('_cbHighlightLockedPlaces').disabled = !showPlaces;
+    getId('_cbHighlightIncompletePlaces').disabled = !showPlaces;
+
+    if (!showPlaces || !wmeSDK.LayerSwitcher.getWMELayerVisibility({ layerName: 'places' })) {
+        updateHighlightLayer(PLACES_HIGHLIGHTING_LAYER, []);
         return;
-    }
-
-    // refreshing, reset places to original style
-    if (event?.type && /click|change/.test(event.type)) {
-        for (var venue of venues) {
-            var poly = wmeSDK.Map.getFeatureDomElement({featureId: venue.id, layerName: "venues"});
-
-            if (poly !== null && poly.getAttribute("stroke-opacity") == 0.987) {
-                if (venue.geometry.type === "Point") {
-                    poly.setAttribute("stroke", "white");
-                }
-                else {
-                    poly.setAttribute("stroke", "#ca9ace");
-                    poly.setAttribute("stroke-width", 2);
-                    poly.setAttribute("stroke-dash-array", "none");
-                }
-                poly.setAttribute("fill", "#c290c6");
-                poly.setAttribute("stroke-opacity", 1)
-            }
-        }
-    }
-
-    // if option is disabled, stop now
-    if (!getId('_cbHighlightPlaces').checked) {
-        if (event?.type == 'click') {
-            getId('_cbHighlightLockedPlaces').disabled = true;
-            getId('_cbHighlightIncompletePlaces').disabled = true;
-        }
-        return;
-    }
-    else {
-        if (event?.type == 'click') {
-            getId('_cbHighlightLockedPlaces').disabled = false;
-            getId('_cbHighlightIncompletePlaces').disabled = false;
-        }
     }
 
     const showLocked = getId('_cbHighlightLockedPlaces').checked;
@@ -793,298 +599,244 @@ function highlightPlaces(event) {
         if (recentDays == 0) showRecent = false;
     }
 
-    let updates = 0;
-    let streetData = wmeSDK.DataModel.Streets.getAll();
-    for (venue of venues) {
-        poly = wmeSDK.Map.getFeatureDomElement({featureId: venue.id, layerName: "venues"});
-        // check that WME hasn't highlighted this object already
-        if (poly == null || venue.state == "Update" || venue.selected) {
+    const selectedIds = getSelectedIds('venue');
+    const features = [];
+    for (const venue of wmeSDK.DataModel.Venues.getAll()) {
+        if (!venue.geometry || venue.approved === false || selectedIds.has(String(venue.id))) {
             continue;
         }
 
-        // if highlighted by mouse over, skip this one
-        if (poly.getAttribute("fill") == poly.getAttribute("stroke")) {
-            continue;
+        const style = getPlaceHighlightStyle(venue, {
+            showLocked, showIncomplete, specificCity, specificCityInvert, selectedCityId,
+            specificEditor, specificEditorInvert, selectedEditorId, showRecent, recentDays,
+        });
+        if (style) {
+            features.push(makeHighlightFeature(venue, style));
         }
-
-        // if already highlighted by us, skip
-        if (poly.getAttribute("stroke-opacity") == 0.987) {
-            continue;
-        }
-
-        // flag this venue as highlighted so we don't update it next time
-        poly.setAttribute("stroke-opacity", 0.987);
-        updates++;
-
-        const categories = venue.categories;
-
-        if (showIncomplete || specificCity) {
-            var address = wmeSDK.DataModel.Venues.getAddress({venueId: venue.id});
-            var venueStreet = streetData.find(({id}) => id == address.street.id);
-        }
-
-        if (showIncomplete) {
-            let incomplete = false;
-            let colorhilite = false;
-
-            // check for missing venue name (ignoring residentials)
-            if (!venue.name) {
-                incomplete = !venue.isResidential;
-                colorhilite = true;
-            }
-
-            // check for missing street name
-            if (!venueStreet?.name) {
-                incomplete = true;
-                colorhilite = true;
-            }
-
-            // check for missing house number
-            else if (venue.isResidential && venueStreet?.houseNumber == null) {
-                incomplete = true;
-                colorhilite = true;
-            }
-
-            // check for category group used as category
-            else if (categories.isEmpty
-                || venueMainCategories.some(category => categories.includes(category))) {
-                incomplete = (venue.lockRank == 0);
-            }
-            else if (venue.externalProviderIds?.length === 0) {
-                incomplete = true;
-            }
-
-            const skipColoringCategories = [
-                "JUNCTION_INTERCHANGE",
-                "CANAL",
-                "RIVER_STREAM",
-                "SEA_LAKE_POOL",
-                "PARK",
-                "SWAMP_MARSH",
-                "FOREST_GROVE",
-                "GOLF_COURSE"
-            ];
-
-            if (incomplete && skipColoringCategories.some(category => categories.includes(category))) {
-                incomplete = false;
-                colorhilite = false;
-            }
-
-            if (incomplete) {
-                if (colorhilite) {
-                    highlightAPlace(venue, "orange", "white");
-                }
-                if (venue.geometry.type === "Point")
-                    poly.setAttribute("stroke-dasharray", "3 3");
-                else {
-                    poly.setAttribute("stroke-dasharray", "3 6");
-                    poly.setAttribute("stroke-width", "3");
-                }
-            }
-        }
-
-        // highlight places which have the City field set in the address = pink
-        if (specificCity && venueStreet?.cityId != null) {
-            let selectedCityMatch = (specificCity && venueStreet.cityId == selectedCityId);
-            if (specificCityInvert) selectedCityMatch = !selectedCityMatch;
-
-            if (selectedCityMatch) {
-                highlightAPlace(venue, "#ed28ea", "#f8f");
-                continue;
-            }
-        }
-
-        // highlight places which have been edited by selected editor = green
-        if (specificEditor) {
-            let editorMatch = (selectedEditorId === venue.modificationData.updatedBy);
-            if (specificEditorInvert) {
-                editorMatch = !editorMatch;
-            }
-            
-            if (editorMatch) {
-                highlightAPlace(venue, "#0f0", "#8f8");
-                continue;
-            }
-        }
-
-        // highlight places that have been edited recently
-        if (showRecent) {
-            const today = new Date();
-            let editDays = (today.getTime() - venue.modificationData.createdOn) / 86400000;
-            if (!venue.modificationData.updatedOn) {
-                editDays = (today.getTime() - venue.modificationData.updatedOn) / 86400000;
-            }
-            if (editDays <= recentDays) {
-                const shade = Math.floor(editDays * 128 / recentDays);
-                const colour = "rgb(" + (0) + ", " + (255 - shade) + ", " + (0) + ")";
-                highlightAPlace(venue, colour, colour);
-                continue;
-            }
-        }
-
-        // residential = cyan edges, like house numbers
-        if (venue.isResidential) {
-            highlightAPlace(venue, "#44afcf", "4ac");
-        }
-
-        // gas station = orange
-        else if (categories.indexOf("GAS_STATION") > -1) {
-            highlightAPlace(venue, "#f90", "#f91");
-        }
-
-        // parking lot = cyan
-        else if (categories.indexOf("PARKING_LOT") > -1) {
-            const parkingLotType = wmeSDK.DataModel.Venues.getParkingLotType({venueId: venue.id});
-            if (!parkingLotType) {
-                highlightAPlace(venue, "#099", "#0cc");
-                poly.setAttribute("stroke-dasharray", "3 6");
-            }
-            else if (parkingLotType === "PUBLIC") {
-                highlightAPlace(venue, "#090", "#0cc");
-            }
-            else if (parkingLotType === "RESTRICTED") {
-                highlightAPlace(venue, "#aa0", "#0cc");
-            }
-            else if (parkingLotType === "PRIVATE") {
-                highlightAPlace(venue, "#a50", "#0cc");
-            }
-        }
-
-        // water = blue
-        else if (categories.indexOf("RIVER_STREAM") > -1 ||
-            categories.indexOf("CANAL") > -1 ||
-            categories.indexOf("SEA_LAKE_POOL") > -1) {
-            highlightAPlace(venue, "#06c", "#09f");
-            poly.setAttribute("stroke-dasharray", "none");
-        }
-
-        // park/grass/trees = green
-        else if (!showRecent && !specificEditor && (
-            categories.indexOf("PARK") > -1 ||
-            categories.indexOf("SWAMP_MARSH") > -1 ||
-            categories.indexOf("FOREST_GROVE") > -1 ||
-            categories.indexOf("GOLF_COURSE") > -1)) {
-            highlightAPlace(venue, "#0b0", "#4f4");
-            poly.setAttribute("stroke-dasharray", "none");
-        }
-
-        // locked venues have red border (overrides all other options)
-        if (showLocked && venue.lockRank > 0) {
-            poly.setAttribute("stroke", "red");
-        }
-    } // for
+    }
+    updateHighlightLayer(PLACES_HIGHLIGHTING_LAYER, features);
 }
 
-function highlightAPlace(venue, fg, bg) {
-    const poly = wmeSDK.Map.getFeatureDomElement({featureId: venue.id, layerName: "venues"});
-    if (venue.geometry.type === "Point") {
-        poly.setAttribute("fill", fg);
+function getPlaceHighlightStyle(venue, {
+    showLocked, showIncomplete, specificCity, specificCityInvert, selectedCityId,
+    specificEditor, specificEditorInvert, selectedEditorId, showRecent, recentDays,
+}) {
+    const { categories } = venue;
+    const isPoint = venue.geometry.type === 'Point';
+    const style = {
+        geometryType: venue.geometry.type,
+        fillColor: 'transparent',
+        strokeColor: 'transparent',
+        strokeDashstyle: 'solid',
+        strokeWidth: 2,
+    };
+    function setColors(foreground, background) {
+        style.fillColor = isPoint ? foreground : background;
+        if (!isPoint) {
+            style.strokeColor = foreground;
+        }
+        return style;
     }
 
-    else { // area
-        poly.setAttribute("stroke", fg);
-        poly.setAttribute("fill", bg);
+    const address = showIncomplete || specificCity
+        ? wmeSDK.DataModel.Venues.getAddress({ venueId: venue.id })
+        : null;
+
+    if (showIncomplete) {
+        let incomplete = false;
+        let colorhilite = false;
+
+        // check for missing venue name (ignoring residentials)
+        if (!venue.name) {
+            incomplete = !venue.isResidential;
+            colorhilite = true;
+        }
+
+        // check for missing street name
+        if (!address.street?.name) {
+            incomplete = true;
+            colorhilite = true;
+        }
+
+        // check for missing house number
+        else if (venue.isResidential && address.houseNumber == null) {
+            incomplete = true;
+            colorhilite = true;
+        }
+
+        // check for category group used as category
+        else if (categories.length === 0
+            || venueMainCategories.some(category => categories.includes(category))) {
+            incomplete = (venue.lockRank == 0);
+        }
+        else if (venue.externalProviderIds?.length === 0) {
+            incomplete = true;
+        }
+
+        const skipColoringCategories = [
+            "JUNCTION_INTERCHANGE",
+            "CANAL",
+            "RIVER_STREAM",
+            "SEA_LAKE_POOL",
+            "PARK",
+            "SWAMP_MARSH",
+            "FOREST_GROVE",
+            "GOLF_COURSE"
+        ];
+
+        if (incomplete && skipColoringCategories.some(category => categories.includes(category))) {
+            incomplete = false;
+            colorhilite = false;
+        }
+
+        if (incomplete) {
+            if (colorhilite) {
+                setColors("orange", "white");
+            }
+            if (style.strokeColor === 'transparent') {
+                style.strokeColor = isPoint ? 'white' : '#ca9ace';
+            }
+            style.strokeDashstyle = isPoint ? 'dot' : 'dash';
+            style.strokeWidth = isPoint ? 2 : 3;
+        }
     }
+
+    // highlight places which have the City field set in the address = pink
+    if (specificCity && address.city?.id != null) {
+        let selectedCityMatch = (specificCity && address.city.id == selectedCityId);
+        if (specificCityInvert) selectedCityMatch = !selectedCityMatch;
+
+        if (selectedCityMatch) {
+            return setColors("#ed28ea", "#f8f");
+        }
+    }
+
+    // highlight places which have been edited by selected editor = green
+    if (specificEditor) {
+        let editorMatch = (selectedEditorId === venue.modificationData.updatedBy);
+        if (specificEditorInvert) {
+            editorMatch = !editorMatch;
+        }
+
+        if (editorMatch) {
+            return setColors("#0f0", "#8f8");
+        }
+    }
+
+    // highlight places that have been edited recently
+    if (showRecent) {
+        const editedOn = venue.modificationData.updatedOn ?? venue.modificationData.createdOn;
+        const editDays = (Date.now() - editedOn) / 86400000;
+        if (editedOn !== null && editDays <= recentDays) {
+            const shade = Math.floor(editDays * 128 / recentDays);
+            const colour = "rgb(" + (0) + ", " + (255 - shade) + ", " + (0) + ")";
+            return setColors(colour, colour);
+        }
+    }
+
+    // residential = cyan edges, like house numbers
+    if (venue.isResidential) {
+        setColors("#44afcf", "#4ac");
+    }
+
+    // gas station = orange
+    else if (categories.indexOf("GAS_STATION") > -1) {
+        setColors("#f90", "#f91");
+    }
+
+    // parking lot = cyan
+    else if (categories.indexOf("PARKING_LOT") > -1) {
+        const parkingLotType = wmeSDK.DataModel.Venues.getParkingLotType({venueId: venue.id});
+        if (!parkingLotType) {
+            setColors("#099", "#0cc");
+            style.strokeDashstyle = 'dash';
+            if (isPoint) style.strokeColor = 'white';
+        }
+        else if (parkingLotType === "PUBLIC") {
+            setColors("#090", "#0cc");
+        }
+        else if (parkingLotType === "RESTRICTED") {
+            setColors("#aa0", "#0cc");
+        }
+        else if (parkingLotType === "PRIVATE") {
+            setColors("#a50", "#0cc");
+        }
+    }
+
+    // water = blue
+    else if (categories.indexOf("RIVER_STREAM") > -1 ||
+        categories.indexOf("CANAL") > -1 ||
+        categories.indexOf("SEA_LAKE_POOL") > -1) {
+        setColors("#06c", "#09f");
+        style.strokeDashstyle = 'solid';
+    }
+
+    // park/grass/trees = green
+    else if (!showRecent && !specificEditor && (
+        categories.indexOf("PARK") > -1 ||
+        categories.indexOf("SWAMP_MARSH") > -1 ||
+        categories.indexOf("FOREST_GROVE") > -1 ||
+        categories.indexOf("GOLF_COURSE") > -1)) {
+        setColors("#0b0", "#4f4");
+        style.strokeDashstyle = 'solid';
+    }
+
+    // locked venues have red border (overrides all other options)
+    if (showLocked && venue.lockRank > 0) {
+        style.strokeColor = 'red';
+    }
+    if (style.fillColor !== 'transparent' || style.strokeColor !== 'transparent') {
+        return style;
+    }
+    return null;
 }
 
 function getAllPermanentHazards() {
-    return W.model.permanentHazards.getObjectArray().map((object) => ({
-        id: object.getID(),
-        modificationData: {
-            createdOn: object.attributes.createdOn,
-            createdBy: W.model.users.getObjectById(object.attributes.createdBy)?.attributes.userName,
-            updatedOn: object.attributes.updatedOn,
-            updatedBy: W.model.users.getObjectById(object.attributes.updatedBy)?.attributes.userName,
-        },
-    }));
+    return wmeSDK.DataModel.PermanentHazards.getAll();
 }
 
-function highlightPermanentHazards(event) {
-    const showHazards = getId('_cbHighlightPermanentHazards').checked;
-
-    // refreshing, reset hazards to original style
-    if (event?.type && /click|change/.test(event.type)) {
-        for (const hazard of getAllPermanentHazards()) {
-            const symbol = wmeSDK.Map.getFeatureDomElement({
-                featureId: hazard.id,
-                layerName: PERMANENT_HAZARDS_HIGHLIGHTING_LAYER
-            });
-
-            symbol?.setAttribute?.("fill", 'transparent');
-        }
-    }
-
-    // if option is disabled, stop now
-    if (!showHazards) {
+function highlightPermanentHazards() {
+    const layerName = PERMANENT_HAZARDS_HIGHLIGHTING_LAYER;
+    if (!getId('_cbHighlightPermanentHazards').checked ||
+        !wmeSDK.LayerSwitcher.getWMELayerVisibility({ layerName: 'permanentHazards' })) {
+        updateHighlightLayer(layerName, []);
         return;
     }
 
-    const shouldHighlightAsEdited = (() => {
-        const specificEditorId = (() => {
-            if (!getId('_cbHighlightEditor').checked) return null;
-
-            const selectEditor = getId('_selectUser');
-            if (!selectEditor || selectEditor.selectedIndex < 0) return null;
-
-            return selectEditor.options[selectEditor.selectedIndex].value;
-        })();
-        const specificEditorInvert = getId('_cbHighlightEditorInvert').checked;
-        const showRecent = (() => {
-            if (!getId('_cbHighlightRecent').checked) return null;
-
-            const recentDays = getId('_numRecentDays');
-            if (!recentDays || typeof recentDays.value === 'undefined') return null;
-            return recentDays.value;
-        })();
-
-        return (hazard) => {
-            let isMatchSpecificEditor = (() => {
-                if (specificEditorId === null) return false;
-                return hazard.modificationData.updatedBy === specificEditorId;
-            })();
-            if (specificEditorInvert && specificEditorId !== null) {
-                isMatchSpecificEditor = !isMatchSpecificEditor;
-            }
-            const isMatchRecent = showRecent !== null && (() => {
-                const today = new Date();
-                let editDays = (today.getTime() - hazard.modificationData.createdOn) / 86400000;
-                if (hazard.modificationData.updatedOn !== null) {
-                    editDays = (today.getTime() - hazard.modificationData.updatedOn) / 86400000;
-                }
-                return editDays <= showRecent;
-            })();
-
-            if (specificEditorId !== null && showRecent !== null) {
-                // both conditions must be met
-                return isMatchSpecificEditor && isMatchRecent;
-            }
-            
-            return isMatchRecent || isMatchSpecificEditor;
-        };
-    })();
-
+    const selectEditor = getId('_selectUser');
+    const editor = getId('_cbHighlightEditor').checked && selectEditor.selectedIndex >= 0
+        ? selectEditor.options[selectEditor.selectedIndex].value
+        : null;
+    const invertEditor = getId('_cbHighlightEditorInvert').checked;
+    const recentDays = getId('_cbHighlightRecent').checked ? Number(getId('_numRecentDays').value) : null;
+    const now = Date.now();
+    const features = [];
 
     for (const hazard of getAllPermanentHazards()) {
-        const symbol = wmeSDK.Map.getFeatureDomElement({featureId: hazard.id, layerName: PERMANENT_HAZARDS_HIGHLIGHTING_LAYER});
-        if (!symbol) continue;
+        const { createdOn, updatedOn, updatedBy } = hazard.modificationData;
+        const editedOn = updatedOn ?? createdOn;
+        const editorMatch = (updatedBy === editor) !== invertEditor;
+        const recentMatch = editedOn !== null && (now - editedOn) / 86400000 <= recentDays;
 
-        const newFill = shouldHighlightAsEdited(hazard) ? '#0f0' : 'transparent';
-
-        symbol.setAttribute("fill", newFill);
+        if (hazard.geometry && (editor !== null || recentDays !== null) &&
+            (editor === null || editorMatch) && (recentDays === null || recentMatch)) {
+            features.push(makeHighlightFeature(hazard));
+        }
     }
+    updateHighlightLayer(layerName, features);
 }
 
 // used when clicking an option that affects both Segments and Places
-function highlightSegmentsAndPlaces(event) {
-    highlightSegments(event);
-    highlightPlaces(event);
+function highlightSegmentsAndPlaces() {
+    highlightSegments();
+    highlightPlaces();
 }
 
 function createHighlightMultipleLayers(segments, places, permanentHazards) {
-    return function(event) {
-        if (segments) highlightSegments(event);
-        if (places) highlightPlaces(event);
-        if (permanentHazards) highlightPermanentHazards(event);
+    return function() {
+        if (segments) highlightSegments();
+        if (places) highlightPlaces();
+        if (permanentHazards) highlightPermanentHazards();
     }
 }
 
@@ -1380,7 +1132,7 @@ function initVenueMainCategories() {
 async function initialiseHighlights() {
     console.group("WME Color Highlights: " + wmech_version);
 
-    initPermanentHazardsLayer();
+    initHighlightLayers();
 
     const scriptTab = await wmeSDK.Sidebar.registerScriptTab();
 
@@ -1471,6 +1223,7 @@ async function initialiseHighlights() {
     // setup onclick handlers for instant update:
     getId('_cbHighlightLocked').onclick = highlightSegments;
     getId('_cbHighlightToll').onclick = highlightSegments;
+    getId('_cbHighlightAltName').onclick = highlightSegments;
     getId('_cbHighlightUnnamed').onclick = highlightSegments;
     getId('_cbHighlightNoCity').onclick = highlightSegments;
     getId('_cbHighlightOneWay').onclick = highlightSegments;
@@ -1497,14 +1250,14 @@ async function initialiseHighlights() {
     };
 
     getId('_selectCity').onfocus = updateCityList;
-    getId('_selectCity').onclick = function (e) {
+    getId('_selectCity').onclick = function () {
         getId('_cbHighlightCity').checked = 1;
-        highlightSegmentsAndPlaces(e);
+        highlightSegmentsAndPlaces();
     };
 
-    getId('_selectRoadType').onclick = function (e) {
+    getId('_selectRoadType').onclick = function () {
         getId('_cbHighlightRoadType').checked = 1;
-        highlightSegments(e);
+        highlightSegments();
     };
 
     getId('_numRecentDays').onchange = createHighlightMultipleLayers(true, true, true);
@@ -1612,34 +1365,33 @@ async function initialiseHighlights() {
     };
     window.addEventListener("beforeunload", saveHighlightOptions, false);
 
-    wmeSDK.Events.on({
-        eventName: "wme-map-data-loaded",
-        eventHandler: highlightObjectsOnDataLoaded,
-    });
+    for (const eventName of [
+        'wme-map-data-loaded', 'wme-map-move-end', 'wme-map-zoom-changed',
+        'wme-after-edit', 'wme-after-undo', 'wme-save-finished', 'wme-selection-changed',
+    ]) {
+        wmeSDK.Events.on({ eventName, eventHandler: refreshHighlights });
+    }
 
     wmeSDK.Events.on({
-        eventName: "wme-map-mouse-move",
-        eventHandler: highlightObjectsOnMouseMove,
+        eventName: 'wme-map-layer-changed',
+        eventHandler: ({ layerName }) => {
+            if (!layerName.startsWith('color_highlights_')) refreshHighlights();
+        },
     });
 
     wmeSDK.Events.on({
         eventName: "wme-map-data-loaded",
         eventHandler: initCityList,
     });
+    refreshHighlights();
     console.groupEnd();
 }
 
-const highlightObjectsOnDataLoaded = debounce(function () {
+const refreshHighlights = debounce(function () {
     highlightSegments();
     highlightPlaces();
     highlightPermanentHazards();
-}, 300);
-
-const highlightObjectsOnMouseMove = debounce(function () {
-    highlightSegments();
-    highlightPlaces();
-    highlightPermanentHazards();
-}, 250);
+}, 100);
 
 function debounce(func, wait) {
     let timeout;
