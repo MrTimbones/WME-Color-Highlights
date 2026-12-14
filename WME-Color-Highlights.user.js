@@ -198,7 +198,7 @@ function highlightSegments() {
         const isPath = pathRoadTypes.includes(roadType);
         if (!segment.geometry || selectedIds.has(String(segment.id)) ||
             (isPath ? !pathsVisible : !roadsVisible) ||
-            (zoomLevel <= 3 && (roadType < 2 || roadType > 7)) ||
+            (zoomLevel <= 15 && (roadType < 2 || roadType > 7)) ||
             !segmentIntersectsExtent(segment.geometry.coordinates, extent)) {
             continue;
         }
