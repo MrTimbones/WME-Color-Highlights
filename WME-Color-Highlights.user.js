@@ -39,23 +39,21 @@ function addHighlightLayer(layerName, style, dynamicProperties = [], additionalR
 }
 
 function initHighlightLayers() {
+    const pointHighlightStyle = { pointRadius: 20, fillOpacity: 0.4, stroke: false };
     addHighlightLayer(SEGMENTS_HIGHLIGHTING_LAYER, { fill: false, strokeLinecap: 'butt' }, [
         'strokeColor', 'strokeOpacity', 'strokeWidth', 'strokeDashstyle',
     ]);
     addHighlightLayer(PLACES_HIGHLIGHTING_LAYER, {
-        pointRadius: 6,
         fillOpacity: 0.4,
         strokeLinecap: 'butt',
         strokeOpacity: 1,
     }, ['fillColor', 'strokeColor', 'strokeWidth', 'strokeDashstyle'], [{
         predicate: ({ geometryType }) => geometryType === 'Point',
-        style: { fillOpacity: 1 },
+        style: pointHighlightStyle,
     }]);
     addHighlightLayer(PERMANENT_HAZARDS_HIGHLIGHTING_LAYER, {
-        pointRadius: 20,
+        ...pointHighlightStyle,
         fillColor: '#0f0',
-        fillOpacity: 0.4,
-        stroke: false,
     });
 }
 
@@ -464,7 +462,7 @@ function highlightSegments() {
             if (specificEditorInvert) {
                 editorMatch = !editorMatch;
             }
-            
+
             if (editorMatch && newColor == "#dd7700") {
                 newColor = "#00ff00";
                 newOpacity = 0.5;
@@ -628,7 +626,7 @@ function getPlaceHighlightStyle(venue, {
         fillColor: 'transparent',
         strokeColor: 'transparent',
         strokeDashstyle: 'solid',
-        strokeWidth: 2,
+        strokeWidth: 3,
     };
     function setColors(foreground, background) {
         style.fillColor = isPoint ? foreground : background;
@@ -690,14 +688,19 @@ function getPlaceHighlightStyle(venue, {
         }
 
         if (incomplete) {
+            if (isPoint) {
+                style.fillColor = colorhilite ? 'orange' : 'white';
+                return style;
+            }
             if (colorhilite) {
                 setColors("orange", "white");
             }
-            if (style.strokeColor === 'transparent') {
-                style.strokeColor = isPoint ? 'white' : '#ca9ace';
+            else {
+                style.strokeColor = '#ca9ace';
             }
-            style.strokeDashstyle = isPoint ? 'dot' : 'dash';
-            style.strokeWidth = isPoint ? 2 : 3;
+            style.strokeDashstyle = 'dash';
+            style.strokeWidth = 4;
+            return style;
         }
     }
 
@@ -750,7 +753,6 @@ function getPlaceHighlightStyle(venue, {
         if (!parkingLotType) {
             setColors("#099", "#0cc");
             style.strokeDashstyle = 'dash';
-            if (isPoint) style.strokeColor = 'white';
         }
         else if (parkingLotType === "PUBLIC") {
             setColors("#090", "#0cc");
@@ -781,9 +783,9 @@ function getPlaceHighlightStyle(venue, {
         style.strokeDashstyle = 'solid';
     }
 
-    // locked venues have red border (overrides all other options)
+    // locked point places have red fill and locked area places have a red border
     if (showLocked && venue.lockRank > 0) {
-        style.strokeColor = 'red';
+        style[isPoint ? 'fillColor' : 'strokeColor'] = 'red';
     }
     if (style.fillColor !== 'transparent' || style.strokeColor !== 'transparent') {
         return style;
@@ -1356,7 +1358,7 @@ async function initialiseHighlights() {
 
             // permanent hazards
             options[30] = getId('_cbHighlightPermanentHazards').checked;
-            
+
             // editor invert
             options[31] = getId('_cbHighlightEditorInvert').checked;
 
